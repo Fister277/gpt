@@ -1,16 +1,18 @@
 from __future__ import annotations
 import json, os, re, socket, ssl, subprocess, threading, time, urllib.request
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
 APP = "Fortnite Network Fix"
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 REGIONS = [
     ("NA-East · Virginia", "ping-va.ds.on.epicgames.com"),
     ("NA-East · Ohio", "ping-oh.ds.on.epicgames.com"),
     ("NA-Central · Iowa", "ping-ia.ds.on.epicgames.com"),
     ("NA-Central · Texas", "ping-tx.ds.on.epicgames.com"),
+    ("North America · Mexico", "ping-mx.ds.on.epicgames.com"),
     ("NA-West · Oregon", "ping-or.ds.on.epicgames.com"),
     ("NA-West · N. California", "ping-ncal.ds.on.epicgames.com"),
     ("Europe · UK", "ping-gb.ds.on.epicgames.com"),
@@ -21,6 +23,7 @@ REGIONS = [
     ("Oceania · Sydney", "ping-syd.ds.on.epicgames.com"),
     ("Middle East · Bahrain", "ping-bah.ds.on.epicgames.com"),
     ("Middle East · Mumbai", "ping-mum.ds.on.epicgames.com"),
+    ("Middle East · Israel", "ping-il.ds.on.epicgames.com"),
 ]
 STATUS_URL = "https://status.epicgames.com/api/v2/status.json"
 METHODS = [
@@ -46,28 +49,8 @@ def fetch_json(url, timeout=7):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read(300000).decode("utf-8", "replace"))
 
-def ping_host(host):
-    try:
-        p = subprocess.run(["ping", "-n", "4", "-w", "1400", host],
-            capture_output=True, text=True, errors="replace", timeout=9,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        out = (p.stdout or "") + (p.stderr or "")
-        vals = [float(x.replace(",", ".")) for x in re.findall(r"time[=<]\s*([\d.,]+)\s*ms", out, re.I)]
-        loss_match = re.search(r"\((\d+)%\s*loss\)", out, re.I)
-        if loss_match:
-            loss = float(loss_match.group(1))
-        else:
-            loss = max(0.0, 100.0 - len(vals) * 25.0)
-        if vals:
-            avg = sum(vals) / len(vals)
-            jitter = max(vals) - min(vals) if len(vals) > 1 else 0.0
-            return {"avg": round(avg, 1), "min": min(vals), "max": max(vals),
-                    "jitter": round(jitter, 1), "loss": loss, "note": "ICMP response"}
-        return {"avg": None, "min": None, "max": None, "jitter": None,
-                "loss": 100.0, "note": "No ICMP reply (not proof of server outage/block)"}
-    except Exception as e:
-        return {"avg": None, "min": None, "max": None, "jitter": None,
-                "loss": 100.0, "note": str(e)}
+from network_diag import ping_host, tcp_probe
+
 
 def adapter_info():
     if os.name != "nt":
@@ -120,6 +103,7 @@ class App:
         root.minsize(820, 600)
         root.configure(bg="#f4f6f8")
         self.results = []
+        self.summary = {}
         self.busy = False
         self._build()
         self.log("Приложение запущено. Начинается автоматическая проверка.")
@@ -150,13 +134,16 @@ class App:
         self.tabs = ttk.Notebook(body)
         self.tabs.pack(fill="both", expand=True)
         page = ttk.Frame(self.tabs, padding=12); self.tabs.add(page, text="Обзор и регионы")
-        self.tree = ttk.Treeview(page, columns=("ping", "jitter", "loss", "state"), show="tree headings")
+        self.tree = ttk.Treeview(page, columns=("dns", "ping", "jitter", "loss", "state"), show="tree headings")
         self.tree.heading("#0", text="Игровой регион / узел")
-        for c, title in (("ping","Средний ping"),("jitter","Разброс"),("loss","Потери"),("state","Результат")):
+        for c, title in (("dns","DNS"),("ping","Средний ping"),("jitter","Разброс"),("loss","Потери"),("state","Результат")):
             self.tree.heading(c, text=title)
-        self.tree.column("#0", width=250); self.tree.column("ping", width=110, anchor="center")
-        self.tree.column("jitter", width=100, anchor="center"); self.tree.column("loss", width=90, anchor="center")
-        self.tree.column("state", width=260)
+        self.tree.column("#0", width=225)
+        self.tree.column("dns", width=65, anchor="center")
+        self.tree.column("ping", width=100, anchor="center")
+        self.tree.column("jitter", width=85, anchor="center")
+        self.tree.column("loss", width=75, anchor="center")
+        self.tree.column("state", width=300)
         self.tree.pack(fill="both", expand=True)
         self.leader = tk.StringVar(value="Лучший регион: ещё не определён")
         ttk.Label(page, textvariable=self.leader, font=("Segoe UI Semibold", 10)).pack(anchor="w", pady=(10, 2))
@@ -205,7 +192,14 @@ class App:
                 data = fetch_json(STATUS_URL)
                 summary["epic"] = data.get("status", {}).get("description", "Статус получен")
             except Exception as e: summary["epic"] = f"Недоступен: {e}"
-            self.root.after(0, lambda: self.log(f"DNS: {summary['dns']} | HTTPS: {summary['https']} | Epic: {summary['epic']}"))
+            summary["tcp_epic"] = tcp_probe("www.epicgames.com", 443)
+            summary["tcp_status"] = tcp_probe("status.epicgames.com", 443)
+            self.summary = summary
+            self.root.after(0, lambda: self.log(
+                f"DNS: {summary['dns']} | HTTPS: {summary['https']} | "
+                f"Epic: {summary['epic']} | TCP Epic: {summary['tcp_epic']['note']} | "
+                f"TCP Status: {summary['tcp_status']['note']}"
+            ))
             self._scan_regions_worker()
             self._scan_methods_worker()
             self.root.after(0, lambda: self.status.set("Проверка завершена. Сравните результаты и проверьте ping в матче."))
@@ -222,27 +216,61 @@ class App:
         finally: self.root.after(0, lambda: self.set_busy(False, "Проверка регионов завершена."))
 
     def _scan_regions_worker(self):
-        results = []
-        for label, host in REGIONS:
-            data = ping_host(host)
-            row = {"label": label, "host": host, **data}
-            results.append(row)
-            def add(r=row):
-                vals = (f"{r['avg']} ms" if r["avg"] is not None else "—",
-                        f"{r['jitter']} ms" if r["jitter"] is not None else "—",
-                        f"{r['loss']:.0f}%", r["note"])
-                old = self.tree.get_children()
-                for item in old:
-                    if self.tree.item(item, "text") == r["label"]: self.tree.delete(item)
-                self.tree.insert("", "end", text=r["label"], values=vals)
-            self.root.after(0, add)
-        self.results = results
-        valid = [r for r in results if r["avg"] is not None]
+        # Run endpoint checks concurrently to avoid long serial waits.
+        indexed = list(enumerate(REGIONS))
+        results_by_index = {}
+        with ThreadPoolExecutor(max_workers=min(16, len(indexed) or 1)) as pool:
+            futures = {
+                pool.submit(ping_host, host, 10, 1000): (index, label, host)
+                for index, (label, host) in indexed
+            }
+            for future in as_completed(futures):
+                index, label, host = futures[future]
+                try:
+                    data = future.result()
+                except Exception as exc:
+                    data = {
+                        "dns_ok": False, "addresses": [], "dns_note": str(exc),
+                        "avg": None, "min": None, "max": None, "jitter": None,
+                        "loss": None, "sent": 10, "received": 0,
+                        "note": "Ошибка проверки; потери неизвестны",
+                    }
+                row = {"label": label, "host": host, **data}
+                results_by_index[index] = row
+
+                def add(r=row):
+                    dns_text = "OK" if r.get("dns_ok") else "Ошибка"
+                    ping_text = f"{r['avg']} ms" if r.get("avg") is not None else "—"
+                    jitter_text = f"{r['jitter']} ms" if r.get("jitter") is not None else "—"
+                    loss_text = f"{r['loss']:.1f}%" if r.get("loss") is not None else "неизв."
+                    vals = (dns_text, ping_text, jitter_text, loss_text, r["note"])
+                    for item in self.tree.get_children():
+                        if self.tree.item(item, "text") == r["label"]:
+                            self.tree.delete(item)
+                    self.tree.insert("", "end", text=r["label"], values=vals)
+                self.root.after(0, add)
+
+        self.results = [results_by_index[i] for i in sorted(results_by_index)]
+        # Unknown loss is never silently converted to 0% or 100%.
+        valid = [
+            r for r in self.results
+            if r.get("dns_ok") and r.get("avg") is not None and r.get("loss") is not None
+        ]
         if valid:
-            valid.sort(key=lambda r: r["avg"] + (r["jitter"] or 0)*0.35 + (r["loss"] or 100)*2)
+            valid.sort(key=lambda r: r["avg"] + (r.get("jitter") or 0) * 0.35 + r["loss"] * 2)
             winner = valid[0]
-            msg = f"Предварительный лидер по ICMP: {winner['label']} · {winner['avg']} ms · потери {winner['loss']:.0f}%"
-        else: msg = "Не удалось получить ICMP-ответы. Это не доказывает блокировку игровых серверов."
+            msg = (
+                f"Предварительный лидер по ICMP: {winner['label']} · "
+                f"{winner['avg']} ms · потери {winner['loss']:.1f}%"
+            )
+            msg += " (сверьте с ping в реальном матче)"
+        elif any(r.get("avg") is not None for r in self.results):
+            msg = "Ответы есть, но статистика потерь не распознана; рейтинг не строится."
+        else:
+            msg = (
+                "Надёжных ICMP-замеров нет. Проверьте DNS отдельно; отсутствие ICMP-ответа "
+                "не доказывает блокировку Fortnite."
+            )
         self.root.after(0, lambda: (self.leader.set(msg), self.log(msg)))
 
     def scan_methods(self):
@@ -268,10 +296,24 @@ class App:
         if not path: return
         with open(path, "w", encoding="utf-8") as f:
             f.write(f"{APP} v{VERSION}\nДата: {datetime.now().isoformat(timespec='seconds')}\n\n")
-            f.write("Регионы (ICMP):\n")
+            f.write("Общие проверки:\n")
+            for key in ("dns", "https", "epic"):
+                f.write(f"{key}: {self.summary.get(key, 'не запускалась')}\n")
+            for key in ("tcp_epic", "tcp_status"):
+                result = self.summary.get(key)
+                f.write(f"{key}: {result.get('note') if result else 'не запускалась'}\n")
+            f.write("\nРегионы (DNS + ICMP):\n")
             for r in self.results:
-                f.write(f"{r['label']} | {r['host']} | ping={r['avg']} | jitter={r['jitter']} | loss={r['loss']}% | {r['note']}\n")
-            f.write("\nПримечание: ICMP не равен игровому UDP ping. Проверяйте статистику в игре.\n")
+                loss = f"{r['loss']:.1f}%" if r.get("loss") is not None else "неизвестно"
+                dns = "OK" if r.get("dns_ok") else f"FAIL ({r.get('dns_note', '')})"
+                addresses = ", ".join(r.get("addresses", []))
+                f.write(
+                    f"{r['label']} | {r['host']} | DNS={dns} | IP={addresses} | "
+                    f"ping={r.get('avg')} | jitter={r.get('jitter')} | "
+                    f"loss={loss} | sent={r.get('sent')} | received={r.get('received')} | "
+                    f"{r.get('note')}\n"
+                )
+            f.write("\nПримечание: ICMP не равен игровому UDP ping. Для игрового ping и packet loss включите Net Debug Stats в Fortnite и проверьте реальные матчи.\n")
         messagebox.showinfo(APP, f"Отчёт сохранён:\n{path}")
 
 if __name__ == "__main__":
