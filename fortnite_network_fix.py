@@ -124,7 +124,7 @@ class App:
         bar.pack(fill="x")
         self.scan_btn = ttk.Button(bar, text="Проверить всё", command=self.scan)
         self.scan_btn.pack(side="left")
-        ttk.Button(bar, text="Проверить регионы", command=self.scan_regions).pack(side="left", padx=8)
+        ttk.Button(bar, text="Полная проверка (50 пакетов)", command=self.scan_regions).pack(side="left", padx=8)
         ttk.Button(bar, text="Проверить методы", command=self.scan_methods).pack(side="left")
         ttk.Button(bar, text="Сохранить отчёт", command=self.save_report).pack(side="right")
         self.status = tk.StringVar(value="Ожидание проверки…")
@@ -212,16 +212,16 @@ class App:
         threading.Thread(target=self._scan_regions_only, daemon=True).start()
 
     def _scan_regions_only(self):
-        try: self._scan_regions_worker()
-        finally: self.root.after(0, lambda: self.set_busy(False, "Проверка регионов завершена."))
+        try: self._scan_regions_worker(count=50)
+        finally: self.root.after(0, lambda: self.set_busy(False, "Полная проверка регионов завершена."))
 
-    def _scan_regions_worker(self):
+    def _scan_regions_worker(self, count=10):
         # Run endpoint checks concurrently to avoid long serial waits.
         indexed = list(enumerate(REGIONS))
         results_by_index = {}
         with ThreadPoolExecutor(max_workers=min(16, len(indexed) or 1)) as pool:
             futures = {
-                pool.submit(ping_host, host, 10, 1000): (index, label, host)
+                pool.submit(ping_host, host, count, 1000): (index, label, host)
                 for index, (label, host) in indexed
             }
             for future in as_completed(futures):
@@ -232,7 +232,7 @@ class App:
                     data = {
                         "dns_ok": False, "addresses": [], "dns_note": str(exc),
                         "avg": None, "min": None, "max": None, "jitter": None,
-                        "loss": None, "sent": 10, "received": 0,
+                        "loss": None, "sent": count, "received": 0,
                         "note": "Ошибка проверки; потери неизвестны",
                     }
                 row = {"label": label, "host": host, **data}
