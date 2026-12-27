@@ -1,0 +1,19 @@
+name: Build Fortnite Network Fix
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: |
+          python -m pip install pyinstaller
+          python -m PyInstaller --onefile --windowed --name Fortnite_Network_Fix fortnite_network_fix.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fortnite_Network_Fix
+          path: dist/Fortnite_Network_Fix.exe
