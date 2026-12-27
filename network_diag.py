@@ -139,9 +139,9 @@ def parse_ping_output(output: str, sent_default: int = 10) -> dict[str, Any]:
 
 def resolve_host(host: str, timeout: float = 5.0) -> dict[str, Any]:
     """Resolve a host using the system resolver and return distinct IP addresses."""
-    old_timeout = socket.getdefaulttimeout()
+    # getaddrinfo has no portable per-call timeout. Do not change the process-wide
+    # socket default timeout: region checks run concurrently.
     try:
-        socket.setdefaulttimeout(timeout)
         records = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
         addresses = sorted({item[4][0] for item in records})
         if not addresses:
@@ -149,8 +149,6 @@ def resolve_host(host: str, timeout: float = 5.0) -> dict[str, Any]:
         return {"ok": True, "addresses": addresses, "note": "DNS OK"}
     except (OSError, socket.gaierror) as exc:
         return {"ok": False, "addresses": [], "note": f"DNS: {exc}"}
-    finally:
-        socket.setdefaulttimeout(old_timeout)
 
 
 def tcp_probe(host: str, port: int = 443, timeout: float = 4.0) -> dict[str, Any]:
